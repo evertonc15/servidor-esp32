@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from controller import Controller, Conflict
 from esp_backend import instalar
-from storage import Store
+from storage import Plate, Store, utc, utcnow
 from esp_transport import EspTransport
 
 
@@ -68,8 +68,18 @@ if __name__ == '__main__':
     print('Servidor ESP32: http://localhost:5050', flush=True)
     discovery = None
     try:
+        def registered_esp_ip():
+            with app.extensions['store'].session() as session:
+                plate = session.get(Plate, 'esp32c3vent')
+                if plate is None or plate.static_ip:
+                    return None
+                if (utcnow() - utc(plate.updated)).total_seconds() > 300:
+                    return None
+                return plate.ip
+
         discovery = ServerDiscovery(network=os.getenv('DISCOVERY_NETWORK', '192.168.2.0/24'),
-                                    esp_ip=os.getenv('ESP_FIXED_IP', '192.168.2.5'))
+                                    esp_ip=os.getenv('ESP_FIXED_IP') or None,
+                                    esp_ip_provider=registered_esp_ip)
         app.extensions['discovery'] = discovery
         discovery.start()
         serve(app, host='0.0.0.0', port=5050)

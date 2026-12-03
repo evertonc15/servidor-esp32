@@ -44,11 +44,11 @@ Use a alternativa Docker em uma configuração nova; não mantenha simultaneamen
 
 ## Compatibilidade com o Arduino
 
-O firmware em `../codigoEsp32/codigoEsp32.ino` configura **192.168.2.5** na ESP32, gateway **192.168.2.254** e máscara **255.255.255.0**. O Flask anuncia o endereço atual do notebook por mDNS como `servidor-esp32.local`. A ESP encontra esse endereço, confirma `/identidade` e se registra automaticamente. Não precisa editar `serverUrl` quando o notebook mudar de IP na mesma rede.
+O firmware em `../codigoEsp32/codigoEsp32.ino` obtém o IP da ESP32 por **DHCP**, evitando conflito com um endereço fixo entregue a outro aparelho. O IP atual aparece no Monitor Serial, em `/diagnostico` e em `/placas` após o registro. O Flask anuncia o endereço atual do notebook por mDNS como `servidor-esp32.local`. A ESP encontra esse endereço, confirma `/identidade` e se registra automaticamente. Não precisa editar `serverUrl` quando o notebook mudar de IP na mesma rede.
 
-O Flask também avisa diretamente `GET /servidor` na ESP a cada 30 segundos, sem gerar pulsos. A placa obtém o IP de origem desse aviso e confirma `/identidade` antes de se registrar. Essa alternativa funciona quando multicast mDNS está bloqueado. `ESP_FIXED_IP` seleciona a placa de destino e usa `.5` por padrão; o IP variável do notebook continua sendo descoberto automaticamente.
+O Flask também procura a ESP por mDNS e avisa diretamente `GET /servidor` no IP encontrado, sem gerar pulsos. Após o primeiro registro, pode reutilizar o IP DHCP recente armazenado no banco se a busca mDNS falhar. A placa obtém o IP de origem desse aviso e confirma `/identidade` antes de se registrar. `ESP_FIXED_IP` deve ficar vazio no modo DHCP; só informe um endereço se a ESP usar firmware antigo com IP estático.
 
-Esta atualização exige enviar o novo firmware uma vez pelo Arduino IDE e reiniciar o Flask com as novas dependências. Veja [REDE_ESTAVEL.md](REDE_ESTAVEL.md) para instalação e testes. A configuração estática da ESP não reserva o endereço no roteador: somente a Netline pode garantir que o DHCP não entregue `.5` a outro equipamento.
+Esta atualização exige enviar o novo firmware uma vez pelo Arduino IDE e reiniciar o Flask. Veja [REDE_ESTAVEL.md](REDE_ESTAVEL.md) para instalação e testes. Não é necessário pedir uma reserva de IP ao provedor.
 
 Cada GET na ESP32 `/ventilador` ou `/umidificador` executa um pulso de 200 ms. O backend realiza **três chamadas sequenciais para ligar** e **uma para desligar**, com intervalo de 350 ms entre os pulsos de ligar, conforme o protocolo informado para esta montagem. A inicialização sem pulso e a interpretação corrigida da boia foram preservadas.
 
@@ -63,7 +63,7 @@ Todos os endereços abaixo são do Flask, na porta 5050. Quando existir mais de 
 | GET | `/agente` | Painel do agente (também disponível em `/`) |
 | GET | `/identidade` | Identificação do projeto para descoberta da ESP |
 | GET | `/rede/status` | Estado do anúncio mDNS e IP atual do notebook |
-| GET | `/meuip?placa=NOME&ip=IP&ip_fixo=1` | Registro periódico e indicação de IP estático da ESP32 |
+| GET | `/meuip?placa=NOME&ip=IP&ip_fixo=0` | Registro periódico e indicação de IP obtido por DHCP |
 | GET | `/ajustar?temperatura=T&umidade=U` | Recebe leitura e enfileira processamento |
 | GET | `/placas` | Lista placas registradas |
 | GET | `/esp/conexao` | Consulta a boia sem pulsar relés |

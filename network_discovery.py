@@ -28,10 +28,11 @@ def lan_addresses(network='192.168.2.0/24'):
 class ServerDiscovery:
     def __init__(self, network='192.168.2.0/24', port=5050, interval=10,
                  addresses=None, factory=Zeroconf, esp_ip='192.168.2.5',
-                 http_factory=http.client.HTTPConnection):
+                 http_factory=http.client.HTTPConnection, esp_name='esp32c3vent',
+                 esp_ip_provider=None):
         subnet = ipaddress.IPv4Network(network)
-        target = ipaddress.IPv4Address(esp_ip)
-        if target not in subnet or target in (subnet.network_address, subnet.broadcast_address):
+        target = ipaddress.IPv4Address(esp_ip) if esp_ip else None
+        if target is not None and (target not in subnet or target in (subnet.network_address, subnet.broadcast_address)):
             raise ValueError('IP da ESP deve pertencer a rede configurada.')
         port = int(port)
         if not 1 <= port <= 65535:
@@ -39,10 +40,14 @@ class ServerDiscovery:
         self.network, self.port, self.interval = network, port, interval
         self.addresses = addresses or (lambda: lan_addresses(network))
         self.factory = factory
-        self.esp_ip = str(target)
+        self.subnet = subnet
+        self.esp_ip = str(target) if target else None
+        self.esp_service_name = esp_name + '._http._tcp.local.'
+        self.esp_ip_provider = esp_ip_provider
         self.http_factory = http_factory
         self.last_notice = None
         self.last_notice_addresses = ()
+        self.last_notice_target = None
         self.notice = {'ip_esp': self.esp_ip, 'aceito': False, 'erro': 'Aviso HTTP ainda nao enviado.'}
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
@@ -102,6 +107,29 @@ class ServerDiscovery:
                     'enderecos': list(self.published), 'porta': self.port,
                     'rede': self.network, 'erro': self.error, 'aviso_http': dict(self.notice)}
 
+    def _esp_target(self):
+        if self.esp_ip is not None:
+            return self.esp_ip
+        with self.lock:
+            zc = self.zc
+        if zc is not None:
+            try:
+                info = zc.get_service_info('_http._tcp.local.', self.esp_service_name, timeout=500)
+                if info is not None:
+                    for address in info.parsed_addresses():
+                        candidate = ipaddress.ip_address(address)
+                        if candidate.version == 4 and candidate in self.subnet:
+                            return str(candidate)
+            except (OSError, ValueError) as error:
+                self.log.debug('Descoberta mDNS da ESP indisponivel: %s', type(error).__name__)
+        if self.esp_ip_provider is not None:
+            candidate = self.esp_ip_provider()
+            if candidate:
+                address = ipaddress.ip_address(candidate)
+                if address.version == 4 and address in self.subnet:
+                    return str(address)
+        return None
+
     def notify_esp(self):
         """Avisa somente /servidor; nao consulta sensores nem aciona reles.
 
@@ -110,28 +138,34 @@ class ServerDiscovery:
         """
         now = time.monotonic()
         try:
-            addresses = tuple(ip for ip in sorted(set(self.addresses())) if ip != self.esp_ip)
-            if (addresses == self.last_notice_addresses and self.last_notice is not None
+            target = self._esp_target()
+            if target is None:
+                with self.lock:
+                    self.notice = {'ip_esp': None, 'aceito': False,
+                                   'erro': 'Aguardando IP da ESP por DHCP ou mDNS.'}
+                return
+            addresses = tuple(ip for ip in sorted(set(self.addresses())) if ip != target)
+            if (target == self.last_notice_target and addresses == self.last_notice_addresses and self.last_notice is not None
                     and now - self.last_notice < 30):
                 return
-            self.last_notice, self.last_notice_addresses = now, addresses
-            notice = {'ip_esp': self.esp_ip, 'aceito': False, 'erro': 'Nenhum IPv4 local para avisar a ESP.'}
+            self.last_notice, self.last_notice_addresses, self.last_notice_target = now, addresses, target
+            notice = {'ip_esp': target, 'aceito': False, 'erro': 'Nenhum IPv4 local para avisar a ESP.'}
             for address in addresses:
                 if self.stop_event.is_set():
                     break
                 connection = None
                 try:
-                    connection = self.http_factory(self.esp_ip, 80, timeout=2,
+                    connection = self.http_factory(target, 80, timeout=2,
                                                    source_address=(address, 0))
                     connection.request('GET', '/servidor')
                     response = connection.getresponse()
                     accepted = response.status == 200 and response.read(128).decode('ascii', errors='replace').strip() == 'DESCOBERTA_ACEITA'
-                    notice = {'ip_esp': self.esp_ip, 'ip_servidor': address, 'aceito': accepted,
+                    notice = {'ip_esp': target, 'ip_servidor': address, 'aceito': accepted,
                               'erro': None if accepted else 'Aviso nao aceito (HTTP %s). Confira o novo firmware.' % response.status}
                     if accepted:
                         break
                 except (OSError, http.client.HTTPException) as error:
-                    notice = {'ip_esp': self.esp_ip, 'ip_servidor': address, 'aceito': False,
+                    notice = {'ip_esp': target, 'ip_servidor': address, 'aceito': False,
                               'erro': 'ESP indisponivel para aviso: ' + type(error).__name__}
                 finally:
                     if connection is not None:

@@ -11,6 +11,47 @@ from storage import Store
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_dhcp_esp_is_found_by_mdns_without_using_old_fixed_ip(self):
+        connection = Mock()
+        connection.getresponse.return_value = Mock(status=200, read=Mock(return_value=b'DESCOBERTA_ACEITA'))
+        http_factory = Mock(return_value=connection)
+        zc = Mock()
+        zc.get_service_info.return_value = Mock(parsed_addresses=Mock(return_value=['192.168.2.42']))
+        d = ServerDiscovery(esp_ip=None, addresses=lambda: ['192.168.2.7'],
+                            factory=Mock(return_value=zc), http_factory=http_factory)
+        d.refresh()
+        d.notify_esp()
+        zc.get_service_info.assert_called_once_with('_http._tcp.local.',
+                                                     'esp32c3vent._http._tcp.local.', timeout=500)
+        http_factory.assert_called_once_with('192.168.2.42', 80, timeout=2,
+                                             source_address=('192.168.2.7', 0))
+        self.assertEqual(d.status()['aviso_http']['ip_esp'], '192.168.2.42')
+        d.stop()
+
+    def test_registered_dhcp_ip_is_used_when_mdns_is_unavailable(self):
+        current = ['192.168.2.42']
+        connection = Mock()
+        connection.getresponse.return_value = Mock(status=200, read=Mock(return_value=b'DESCOBERTA_ACEITA'))
+        http_factory = Mock(return_value=connection)
+        d = ServerDiscovery(esp_ip=None, addresses=lambda: ['192.168.2.7'],
+                            esp_ip_provider=lambda: current[0], http_factory=http_factory)
+        with patch('network_discovery.time.monotonic', side_effect=[0, 1]):
+            d.notify_esp()
+            current[0] = '192.168.2.43'
+            d.notify_esp()
+        self.assertEqual([call.args[0] for call in http_factory.call_args_list],
+                         ['192.168.2.42', '192.168.2.43'])
+        d.stop()
+
+    def test_dhcp_without_discovered_ip_never_contacts_old_fixed_ip(self):
+        http_factory = Mock()
+        d = ServerDiscovery(esp_ip=None, addresses=lambda: ['192.168.2.7'],
+                            esp_ip_provider=lambda: None, http_factory=http_factory)
+        d.notify_esp()
+        http_factory.assert_not_called()
+        self.assertIsNone(d.status()['aviso_http']['ip_esp'])
+        d.stop()
+
     def test_direct_http_notice_works_even_when_mdns_is_unavailable(self):
         connection = Mock()
         connection.getresponse.return_value = Mock(status=200, read=Mock(return_value=b'DESCOBERTA_ACEITA'))
